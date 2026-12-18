@@ -1,0 +1,20 @@
+name: hermes-tool-image-relay
+version: "0.1.0"
+description: >
+  Wire-only projection of tool-result images into one synthetic user message per tool run, for
+  providers that reject images inside tool results (e.g. opencode-go / Console Go).
+  Keeps persisted history clean and the outgoing request prefix deterministic.
+author: NotKeKe
+license: MIT
+manifest_version: 2
+requires_hermes: ">=0.20.0"
+tags: [vision, images, opencode, middleware]
+config_schema:
+  enabled:
+    type: bool
+    default: true
+    description: Enable the relay. false restores Hermes' text-summary fallback for vision_analyze.
+  max_stored_images:
+    type: int
+    default: 512
+    description: Maximum number of stored images kept on disk; oldest are pruned first.
