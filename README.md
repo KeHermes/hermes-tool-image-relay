@@ -26,7 +26,7 @@ vision_analyze(args) →  tool: {"success":true,          tool:   {"success":tru
 | `__init__.py` | plugin glue：`register(ctx)` + 兩個 middleware (`tool_execution`, `llm_request`)，唯一 import Hermes 的檔 |
 | `relay.py` | 純 stdlib：marker、content 切分、`project_messages` 投影 |
 | `store.py` | 純 stdlib：content-addressed 的 data-URL 儲存、magic-byte mime 判斷 |
-| `tests/` | pytest（103 tests） |
+| `tests/` | pytest（79 test functions → 127 cases） |
 | `SPEC.md` | 純邏輯模組的契約 |
 
 ## 安裝（host 上，Hermes 跑的那台）
@@ -75,11 +75,12 @@ hermes plugins enable hermes-tool-image-relay
   sha256 前 32 碼，實務上猜不到；但能控制 tool 輸出又知道 id 的人可以把它掛進 context）。
 * 圖以 data URL 每輪重送（跟原生 embed 一樣的 token 成本）；不設 `vision.max_calls_per_image` 的次數上限。
 * 若 route 不支援視覺（例如中途換成 text-only 模型），`llm_request` 會把 marker 洗成 `[image unavailable]`。
+* `relay.clean_tool_text()` 是導出的 helper（有測試），產線目前直接內聯 marker 移除；每次請求會 deepcopy 整段 history（長 session 有 CPU 成本）。
 
 ## 開發
 
 ```bash
-cd tests && uv run --with pytest pytest -q     # 115 passed（repo root 名稱有 hyphen，直接從 root 跑 pytest 會被 root 的 __init__.py 搞混）
+cd tests && uv run --with pytest pytest -q     # 127 passed（repo root 名稱有 hyphen，直接從 root 跑 pytest 會被 root 的 __init__.py 搞混）
 ```
 
 TDD 流程：`tests/` 是在實作前寫的；紅 → 綠 → 重構依 `test-driven-development`。
