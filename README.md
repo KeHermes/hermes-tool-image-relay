@@ -130,6 +130,12 @@ Turning the plugin off entirely: `hermes plugins disable hermes-tool-image-relay
   `vision.max_calls_per_image`-style repeat cap.
 * If the route stops being vision-capable mid-session (e.g. switching to a text-only model), markers
   are replaced with `[image unavailable]` rather than leaking raw tokens.
+* The request projection is deterministic for an append-only history — same history gives the same
+  bytes, and earlier messages are unchanged as later turns append (the property prompt-cache
+  prefixes rely on). Two exceptions can shift a prefix once: pruning a stored image that an earlier
+  message still references (that marker becomes `[image unavailable]`), and the rare steer/retry
+  case where a real user message lands directly after a tool run whose synthetic image message was
+  already sent (the next projection merges into that user message).
 * `relay.clean_tool_text()` is an exported helper (tested) that the glue does not call directly; each
   request deep-copies the whole history (CPU cost grows with session length).
 

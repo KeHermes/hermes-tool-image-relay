@@ -683,3 +683,46 @@ def test_neutralize_markers_deep_keeps_plain_strings_exact():
     out = relay.neutralize_markers_deep(obj)
     assert out == obj
     assert out is not obj
+
+
+# --- prompt-cache prefix stability ------------------------------------------
+
+
+def test_projection_prefix_is_stable_as_history_grows_turn_by_turn():
+    """An append-only history must project to the same leading messages on every later turn."""
+    lookup = make_lookup({"a": "data:a", "b": "data:b"})
+    history = [{"role": "user", "content": "hello"}]
+    projections = [relay.project_messages(history, lookup)]
+
+    steps = [
+        [{"role": "assistant", "content": "let me look"}],
+        [{"role": "tool", "content": '{"image_loaded": true}\n' + marker("a")}],
+        [{"role": "assistant", "content": "I see it"}],
+        [{"role": "tool", "content": '{"image_loaded": true}\n' + marker("b")}],
+        [{"role": "assistant", "content": "done"}],
+        [{"role": "user", "content": "next"}],
+    ]
+    for extra in steps:
+        history = history + extra
+        proj = relay.project_messages(history, lookup)
+        prev = projections[-1]
+        assert proj[: len(prev)] == prev
+        projections.append(proj)
+
+    # same history → byte-identical output on repeat
+    assert relay.project_messages(history, lookup) == projections[-1]
+
+
+def test_projection_is_deterministic_across_calls_and_order():
+    msgs = [
+        {"role": "user", "content": "q"},
+        {"role": "tool", "content": "p\n" + marker("a")},
+        {"role": "assistant", "content": "a"},
+    ]
+    lookup = make_lookup({"a": "data:a"})
+    first = relay.project_messages(msgs, lookup)
+    second = relay.project_messages(deepcopy(msgs), lookup)
+    assert first == second
+    # rebuilding the lookup mapping (fresh dict / function) gives the same bytes
+    third = relay.project_messages(msgs, make_lookup({"a": "data:a"}))
+    assert third == first

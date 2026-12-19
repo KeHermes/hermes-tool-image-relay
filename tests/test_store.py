@@ -146,6 +146,23 @@ def test_imagestore_put_is_idempotent(tmp_path):
     assert path.read_text(encoding="utf-8") == "SENTINEL"
 
 
+def test_stored_bytes_are_a_frozen_snapshot_of_the_source(tmp_path):
+    """A stored image never changes when the source file is later edited: the edited bytes
+    become a NEW image id and the old id still returns its original data URL."""
+    st = store.ImageStore(tmp_path)
+    original_id, original_url = st.put(PNG)
+    assert st.get(original_id) == original_url
+
+    edited = PNG + b"edited-bytes"
+    edited_id, edited_url = st.put(edited)
+    assert edited_id != original_id
+    assert st.get(original_id) == original_url          # old snapshot intact
+    assert st.get(edited_id) == edited_url              # new version under a new id
+    # put() of the same bytes is byte-stable (same id → same url)
+    again_id, again_url = st.put(PNG)
+    assert (again_id, again_url) == (original_id, original_url)
+
+
 def test_imagestore_get_missing_returns_none(tmp_path):
     st = store.ImageStore(tmp_path)
     assert st.get("a" * 32) is None
