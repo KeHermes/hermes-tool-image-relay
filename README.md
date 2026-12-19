@@ -47,6 +47,11 @@ Run these in the environment where Hermes runs (bare host, container, or VM — 
 profile lives). `$HERMES_HOME` is Hermes' home directory; it defaults to `~/.hermes` (named profiles
 use their own home, e.g. `<root>/profiles/<name>`).
 
+> **Named profiles:** plugins, config and plugin-data are per-profile (`$HERMES_HOME/...`), so run
+> the plugin commands with the same profile your gateway/desktop uses — e.g. `hermes -p main plugins
+> install KeHermes/hermes-tool-image-relay --enable`. Installing without `-p <name>` goes to the
+> default profile and the gateway on another profile will not see it.
+
 ```bash
 # Option A — Hermes' own installer (clones from GitHub, then enables)
 hermes plugins install KeHermes/hermes-tool-image-relay --enable
