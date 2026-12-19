@@ -288,3 +288,31 @@ def test_on_llm_request_neutralizes_when_store_unavailable(plugin, monkeypatch):
     assert out is not None
     assert [m["role"] for m in out["request"]["messages"]] == ["user", "tool"]
     assert out["request"]["messages"][1]["content"] == "text [image unavailable]"
+
+
+def test_switch_to_text_only_model_keeps_tool_metadata_and_only_drops_marker(plugin, monkeypatch):
+    """Mid-session switch to a text-only model: the persisted payload JSON stays visible to the
+    model; only the marker token is rewritten and no image part is attached."""
+    plugin.register(FakeCtx())
+    monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (False, False))
+    marker = plugin.relay.make_marker("7602e69101b2bfb8f4968c0db4db661a")
+    payload = (
+        '{"success": true, "image_loaded": true, "image_id": "7602e69101b2bfb8f4968c0db4db661a", '
+        '"mime": "image/png", "bytes": 13278}'
+    )
+    req = _request(
+        [
+            {"role": "user", "content": "q"},
+            {"role": "tool", "content": payload + "\n" + marker},
+            {"role": "assistant", "content": "a"},
+            {"role": "user", "content": "follow up"},
+        ]
+    )
+    out = plugin.on_llm_request(request=req, provider="opencode-go", model="deepseek-v4-pro")
+    assert out is not None
+    msgs = out["request"]["messages"]
+    assert [m["role"] for m in msgs] == ["user", "tool", "assistant", "user"]
+    assert msgs[1]["content"] == payload + "\n[image unavailable]"
+    assert all(isinstance(m["content"], str) for m in msgs)  # no image part attached
+    # persisted input untouched
+    assert req["messages"][1]["content"] == payload + "\n" + marker
