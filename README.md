@@ -49,10 +49,10 @@ use their own home, e.g. `<root>/profiles/<name>`).
 
 ```bash
 # Option A — Hermes' own installer (clones from GitHub, then enables)
-hermes plugins install owner/repo --enable        # e.g. hermes plugins install <owner>/hermes-tool-image-relay --enable
+hermes plugins install KeHermes/hermes-tool-image-relay --enable
 
 # Option B — place the directory yourself
-git clone https://github.com/<owner>/hermes-tool-image-relay "$HERMES_HOME/plugins/hermes-tool-image-relay"
+git clone https://github.com/KeHermes/hermes-tool-image-relay "$HERMES_HOME/plugins/hermes-tool-image-relay"
 hermes plugins enable hermes-tool-image-relay
 ```
 
