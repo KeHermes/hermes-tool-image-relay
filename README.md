@@ -10,7 +10,7 @@ request is sent** — the persisted conversation history is never rewritten.
 tool phase               what Hermes stores               right before the API request (llm_request middleware)
 ──────────────────────   ──────────────────────────────   ─────────────────────────────────────────────────────
 vision_analyze(args)  →  tool: {"success":true,           tool:    {"success":true,"image_id":"…"}  (marker stripped)
-  plugin intercepts          "image_id":"…"}[[marker]]  →  user:    [ {text:"Attached image(s) from tool result:"},
+  plugin intercepts          "image_id":"…"}[[marker]]  →  user:    [ {text:"Image(s) below were attached automatically from a tool result, not uploaded by the user:"},
   image saved to store                                      assistant: …  {type:"image_url", image_url:{url:"data:…"}} ]
 ```
 

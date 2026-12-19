@@ -8,7 +8,7 @@ import relay
 
 MARKER_PREFIX = "[[hermes-tool-image-relay:"
 MARKER_SUFFIX = "]]"
-SYNTHETIC_USER_TEXT = "Attached image(s) from tool result:"
+SYNTHETIC_USER_TEXT = "Image(s) below were attached automatically from a tool result, not uploaded by the user:"
 
 
 def marker(image_id: str) -> str:
@@ -34,7 +34,7 @@ def make_lookup(mapping, calls=None):
 def test_constants_exact_values():
     assert relay.MARKER_PREFIX == "[[hermes-tool-image-relay:"
     assert relay.MARKER_SUFFIX == "]]"
-    assert relay.SYNTHETIC_USER_TEXT == "Attached image(s) from tool result:"
+    assert relay.SYNTHETIC_USER_TEXT == "Image(s) below were attached automatically from a tool result, not uploaded by the user:"
     assert relay.IMAGE_ID_RE == r"^[A-Za-z0-9_-]{1,80}$"
 
 
@@ -193,7 +193,7 @@ def test_build_synthetic_user_message_exact_shape_and_order():
     }
     assert list(msg.keys()) == ["role", "content"]
     assert list(msg["content"][0].keys()) == ["type", "text"]
-    assert msg["content"][0] == {"type": "text", "text": "Attached image(s) from tool result:"}
+    assert msg["content"][0] == {"type": "text", "text": "Image(s) below were attached automatically from a tool result, not uploaded by the user:"}
     assert msg["content"][1:] == imgs
 
 

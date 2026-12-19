@@ -18,7 +18,9 @@ from typing import Any
 
 MARKER_PREFIX = "[[hermes-tool-image-relay:"
 MARKER_SUFFIX = "]]"
-SYNTHETIC_USER_TEXT = "Attached image(s) from tool result:"
+SYNTHETIC_USER_TEXT = (
+    "Image(s) below were attached automatically from a tool result, not uploaded by the user:"
+)
 IMAGE_ID_RE = r"^[A-Za-z0-9_-]{1,80}$"
 
 _MARKER_PATTERN = re.compile(
