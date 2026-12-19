@@ -121,6 +121,32 @@ def neutralize_tool_markers(messages: list[dict[str, Any]]) -> list[dict[str, An
     return result
 
 
+def has_markers_deep(obj: Any) -> bool:
+    """True when any string anywhere inside ``obj`` contains a valid marker token."""
+    if isinstance(obj, str):
+        return bool(_MARKER_PATTERN.search(obj))
+    if isinstance(obj, dict):
+        return any(has_markers_deep(value) for value in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(has_markers_deep(value) for value in obj)
+    return False
+
+
+def neutralize_markers_deep(obj: Any) -> Any:
+    """Copy of ``obj`` with every valid marker inside any string replaced by plain text.
+
+    Used for wire shapes the relay cannot project into (Anthropic tool_result blocks, Codex
+    Responses ``input`` items): the raw marker token never reaches a model.
+    """
+    if isinstance(obj, str):
+        return _MARKER_PATTERN.sub(_UNAVAILABLE_TEXT, obj)
+    if isinstance(obj, dict):
+        return {key: neutralize_markers_deep(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [neutralize_markers_deep(value) for value in obj]
+    return copy.deepcopy(obj)
+
+
 def _merge_into_user_message(
     message: dict[str, Any], image_parts: list[dict[str, Any]]
 ) -> dict[str, Any]:

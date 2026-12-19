@@ -2,20 +2,24 @@
 
 ## Why
 
-Hermes provider profiles such as `opencode-go` declare `supports_vision_tool_messages=False`
-because the relay validates `role: tool` content as a strict string. Hermes core then downgrades
+Hermes provider profiles such as `opencode-go` may declare `supports_vision_tool_messages=False`
+because the endpoint validates `role: tool` content as a strict string. Hermes core then downgrades
 any image a tool returns to a text summary **before it reaches history**, so the model never sees
-pixels for `vision_analyze` / screenshots on those providers.
+pixels for `vision_analyze` / screenshots on those routes.
 
-Hermes refuses synthetic user messages written into persisted history (AGENTS.md: strict role
-alternation). This plugin does a **wire-only projection** instead:
+Hermes refuses synthetic user messages written into persisted history (Hermes `agent/AGENTS.md`:
+strict role alternation). This plugin does a **wire-only projection** instead:
 
 1. **Tool time** (`tool_execution` middleware, `__init__.py` only): capture the image bytes for
    `vision_analyze`, save them content-addressed in the plugin data dir, and return plain text
-   containing a marker token (`[[hermes-tool-image-relay:<id>]]`) — never the bytes.
+   containing a marker token (`[[hermes-tool-image-relay:<id>]]`) — never the bytes. Only active on
+   routes that are vision-capable, reject tool-result images, and speak the **chat-completions**
+   wire (`api_mode == "chat_completions"`).
 2. **Request time** (`llm_request` middleware, `__init__.py` only): for every contiguous run of
-   `role == "tool"` messages, pull the markers (and any inline image parts) out of the tool text and
-   append ONE synthetic `user` message right after the run, carrying the image parts.
+   `role == "tool"` messages on a chat-completions request, pull the markers (and any inline image
+   parts) out of the tool text and append ONE synthetic `user` message right after the run, carrying
+   the image parts. For any other wire shape (Anthropic tool_result blocks, Codex Responses `input`)
+   or a non-vision route, marker tokens are replaced by `[image unavailable]` text instead.
 
 The projection is a pure function of the stored history, so consecutive requests send identical
 prefix bytes (deterministic → prompt-cache prefix stays stable). History itself is never modified.
@@ -100,6 +104,13 @@ Functions:
   `tool` messages (str content or list text parts) is replaced by `[image unavailable]`; other
   messages untouched.
 
+- `has_markers_deep(obj) -> bool` — True when any string anywhere inside `obj` (dict values, list /
+  tuple items, str leaves) contains a valid marker token.
+
+- `neutralize_markers_deep(obj) -> Any` — copy of `obj` where every valid marker inside any string
+  is replaced by `[image unavailable]`; non-str leaves are deep-copied unchanged (dict keys are kept
+  as-is, tuples become lists).
+
 - `should_project(supports_vision: bool, rejects_tool_images: bool, enabled: bool = True) -> bool`
   — `bool(enabled and supports_vision and rejects_tool_images)`.
 
@@ -128,4 +139,5 @@ Functions:
 
 `tests/conftest.py` puts the repo root on `sys.path` so tests do `import relay` / `import store`.
 Run from `tests/` (the repo dir name contains hyphens, so a plain `pytest` at the repo root trips
-over the plugin's root `__init__.py`): `cd tests && uv run --with pytest pytest -q`.
+over the plugin's root `__init__.py`): `cd tests && python -m pytest -q` (pytest is the only test
+dependency; `uv run --with pytest pytest -q` works too).

@@ -66,6 +66,15 @@ def test_register_registers_both_middleware(plugin):
     assert ctx.middleware["llm_request"] is plugin.on_llm_request
 
 
+def test_plugin_name_prefers_ctx_identity(plugin):
+    ctx = FakeCtx()
+    ctx.plugin_id = "custom-relay"
+    plugin.register(ctx)
+    assert plugin._plugin_name() == "custom-relay"
+    plugin._CTX = None
+    assert plugin._plugin_name() == "hermes-tool-image-relay"
+
+
 def test_enabled_reads_plugin_setting_with_key(plugin):
     ctx = FakeCtx({"enabled": False})
     plugin.register(ctx)
@@ -102,6 +111,7 @@ def test_on_tool_execution_passthrough_when_route_not_blocked(plugin, monkeypatc
     calls = []
     plugin.register(FakeCtx())
     monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, False))
+    monkeypatch.setattr(plugin, "_active_api_mode", lambda provider=None, model=None: "chat_completions")
 
     def next_call(*a, **k):
         calls.append(1)
@@ -114,9 +124,29 @@ def test_on_tool_execution_passthrough_when_route_not_blocked(plugin, monkeypatc
     assert calls == [1]
 
 
+def test_on_tool_execution_passthrough_when_wire_not_chat_completions(plugin, monkeypatch):
+    """Anthropic / Codex wire modes cannot be projected → stay on the core vision path."""
+    plugin.register(FakeCtx())
+    monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, True))
+    calls = []
+
+    def next_call(*a, **k):
+        calls.append(1)
+        return "CORE"
+
+    for mode in ("anthropic_messages", "codex_responses", None):
+        monkeypatch.setattr(plugin, "_active_api_mode", lambda provider=None, model=None, m=mode: m)
+        out = plugin.on_tool_execution(
+            tool_name="vision_analyze", args={"image_url": "x.png"}, next_call=next_call
+        )
+        assert out == "CORE", mode
+    assert calls == [1, 1, 1]
+
+
 def test_on_tool_execution_intercepts_and_stores_marker(plugin, monkeypatch, tmp_path):
     plugin.register(FakeCtx())
     monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, True))
+    monkeypatch.setattr(plugin, "_active_api_mode", lambda provider=None, model=None: "chat_completions")
     monkeypatch.setattr(plugin, "_capture_image", lambda src, task_id: (PNG, "image/png"))
     monkeypatch.setattr(plugin, "_store", lambda: plugin.store.ImageStore(tmp_path / "images"))
 
@@ -140,6 +170,7 @@ def test_on_tool_execution_intercepts_and_stores_marker(plugin, monkeypatch, tmp
 def test_on_tool_execution_falls_back_when_capture_fails(plugin, monkeypatch):
     plugin.register(FakeCtx())
     monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, True))
+    monkeypatch.setattr(plugin, "_active_api_mode", lambda provider=None, model=None: "chat_completions")
 
     def boom(src, task_id):
         raise RuntimeError("boom")
@@ -211,3 +242,49 @@ def test_on_llm_request_returns_none_when_disabled(plugin):
     marker = plugin.relay.make_marker("a" * 32)
     req = _request([{"role": "tool", "content": marker}])
     assert plugin.on_llm_request(request=req, provider="opencode-go", model="m") is None
+
+
+def test_on_llm_request_neutralizes_anthropic_tool_result_wire(plugin, monkeypatch):
+    """Anthropic-shaped messages (tool_result blocks inside role=user) cannot be projected."""
+    plugin.register(FakeCtx())
+    monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, True))
+    marker = plugin.relay.make_marker("b" * 32)
+    req = _request([
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x " + marker}]},
+    ])
+    out = plugin.on_llm_request(request=req, provider="opencode-go", model="m")
+    assert out is not None
+    block = out["request"]["messages"][0]["content"][0]
+    assert block["content"] == "x [image unavailable]"
+    assert req["messages"][0]["content"][0]["content"] == "x " + marker
+
+
+def test_on_llm_request_neutralizes_codex_responses_input_wire(plugin, monkeypatch):
+    plugin.register(FakeCtx())
+    monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, True))
+    marker = plugin.relay.make_marker("c" * 32)
+    req = {"model": "m", "input": [{"type": "function_call_output", "output": "y " + marker}]}
+    out = plugin.on_llm_request(request=req, provider="opencode-go", model="m")
+    assert out is not None
+    assert out["request"]["input"][0]["output"] == "y [image unavailable]"
+    assert "messages" not in out["request"]
+    assert req["input"][0]["output"] == "y " + marker
+
+
+def test_on_llm_request_neutralizes_when_store_unavailable(plugin, monkeypatch):
+    plugin.register(FakeCtx())
+    marker = plugin.relay.make_marker("d" * 32)
+    monkeypatch.setattr(plugin, "_route_flags", lambda provider=None, model=None: (True, True))
+
+    def no_store():
+        raise RuntimeError("store unavailable")
+
+    monkeypatch.setattr(plugin, "_store", no_store)
+    req = _request([
+        {"role": "user", "content": "q"},
+        {"role": "tool", "content": "text " + marker},
+    ])
+    out = plugin.on_llm_request(request=req, provider="opencode-go", model="m")
+    assert out is not None
+    assert [m["role"] for m in out["request"]["messages"]] == ["user", "tool"]
+    assert out["request"]["messages"][1]["content"] == "text [image unavailable]"

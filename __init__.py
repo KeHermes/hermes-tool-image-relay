@@ -2,18 +2,22 @@
 
 Two middleware callbacks:
 
-* ``tool_execution``: when the active route is vision-capable but its provider rejects images
-  inside tool-result messages, intercept the ``vision_analyze`` call itself: prepare the image
-  through Hermes' own vision prep (decode validation + embed-size downscale), keep the bounded
-  bytes in the content-addressed store, and return plain text carrying a marker token instead
-  of pixels.
-* ``llm_request``: rewrite the outgoing provider request. If the route can take images, every
+* ``tool_execution``: when the active route is vision-capable, speaks the OpenAI chat-completions
+  wire, and its provider rejects images inside tool-result messages, intercept the
+  ``vision_analyze`` call itself: prepare the image through Hermes' own vision prep (decode
+  validation + embed-size downscale), keep the bounded bytes in the content-addressed store, and
+  return plain text carrying a marker token instead of pixels.
+* ``llm_request``: rewrite the outgoing provider request. If the wire is chat-completions, every
   contiguous run of ``tool`` messages is followed by a synthetic ``user`` message carrying the
   referenced images (merged into a following real user message so two user rows never sit in a
-  row). If it cannot, marker tokens are neutralised to plain text instead of leaking raw.
+  row). For any other wire shape (Anthropic tool_result blocks, Codex Responses ``input``) or a
+  route that cannot take images, marker tokens are replaced by plain text instead of leaking raw.
 
 The projection is a pure function of stored history (deterministic prefix bytes). Persisted
 history is never touched.
+
+Because a ``tool_execution`` callback short-circuits ``next_call()``, vision_analyze calls do not
+run later-registered tool_execution middleware / the core executor while interception is active.
 """
 
 from __future__ import annotations
@@ -28,8 +32,10 @@ from . import relay, store
 logger = logging.getLogger(__name__)
 
 PLUGIN_NAME = "hermes-tool-image-relay"
+_CHAT_WIRE = "chat_completions"
 _DEFAULT_MAX_STORED_IMAGES = 512
 _CTX: Any = None
+_WARNED: set[str] = set()
 
 
 def register(ctx: Any) -> None:
@@ -41,6 +47,22 @@ def register(ctx: Any) -> None:
 
 
 # --- settings / paths -------------------------------------------------------
+
+
+def _plugin_name() -> str:
+    """Manifest name of the installed plugin (falls back to the canonical name)."""
+    ctx = _CTX
+    if ctx is None:
+        return PLUGIN_NAME
+    for attr in ("plugin_id", "name"):
+        value = getattr(ctx, attr, None)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    manifest = getattr(ctx, "manifest", None)
+    value = getattr(manifest, "name", None) if manifest is not None else None
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return PLUGIN_NAME
 
 
 def _setting(name: str, default: Any) -> Any:
@@ -68,10 +90,25 @@ def _store() -> store.ImageStore:
         max_files = int(_setting("max_stored_images", _DEFAULT_MAX_STORED_IMAGES))
     except (TypeError, ValueError):
         max_files = _DEFAULT_MAX_STORED_IMAGES
-    return store.ImageStore(plugin_data_dir(PLUGIN_NAME) / "images", max_files=max_files)
+    return store.ImageStore(plugin_data_dir(_plugin_name()) / "images", max_files=max_files)
+
+
+def _warn_once(key: str, message: str) -> None:
+    """Log ``message`` once per process (capability lookups run on every tool call / request)."""
+    if key in _WARNED:
+        return
+    _WARNED.add(key)
+    logger.warning("%s: %s", PLUGIN_NAME, message)
 
 
 # --- route decision ---------------------------------------------------------
+
+
+def _main_route() -> tuple[str, str]:
+    """``(provider, model)`` of the active main route (runtime switch first, then config)."""
+    from agent.auxiliary_client import _read_main_model, _read_main_provider
+
+    return (_read_main_provider() or "").strip(), (_read_main_model() or "").strip()
 
 
 def _route_flags(
@@ -79,24 +116,64 @@ def _route_flags(
 ) -> tuple[bool, bool]:
     """Return ``(supports_vision, rejects_tool_images)`` for the active (or given) route."""
     try:
-        from agent.auxiliary_client import _read_main_model, _read_main_provider
         from agent.image_routing import _lookup_supports_vision
         from hermes_cli.config import load_config
         from tools import vision_tools
 
-        provider = (provider or _read_main_provider() or "").strip()
-        model = (model or _read_main_model() or "").strip()
+        if not provider or not model:
+            provider, model = _main_route()
         if not provider or not model:
             return False, False
         cfg = load_config() or {}
         supports_vision = _lookup_supports_vision(provider, model, cfg) is True
         rejects_tool_images = not vision_tools._accepts_tool_result_images(provider, model, cfg)
         return supports_vision, rejects_tool_images
-    except Exception:  # noqa: BLE001 - lookup failure leaves the turn untouched
-        logger.warning(
-            "%s: route capability lookup failed; not relaying this turn", PLUGIN_NAME, exc_info=True
+    except Exception:  # noqa: BLE001 - lookup failure leaves the turn on the core path
+        _warn_once(
+            "route-flags",
+            "route capability lookup failed; relay disabled for this process (core vision path stays active)",
         )
         return False, False
+
+
+def _active_api_mode(provider: str | None = None, model: str | None = None) -> str | None:
+    """Wire protocol of the active (or given) route, e.g. ``chat_completions``.
+
+    Returns ``None`` when it cannot be resolved (callers must treat that as "do not relay").
+    """
+    try:
+        from hermes_cli.model_switch import model_derived_api_mode
+        from hermes_cli.providers import determine_api_mode
+
+        if not provider or not model:
+            provider, model = _main_route()
+        if not provider or not model:
+            return None
+        derived = model_derived_api_mode(provider, model)
+        if derived:
+            return str(derived)
+        base_url = ""
+        try:
+            from agent.auxiliary_client import _read_main_field
+
+            base_url = _read_main_field("base_url", readonly=False) or ""
+        except Exception:  # noqa: BLE001 - base_url only feeds the fallback classifier
+            base_url = ""
+        return str(determine_api_mode(provider, base_url or "", model=model) or _CHAT_WIRE)
+    except Exception:  # noqa: BLE001 - unknown wire → stay on the core path
+        _warn_once(
+            "api-mode",
+            "could not resolve the active api_mode; leaving vision_analyze on the core path",
+        )
+        return None
+
+
+def _can_relay() -> bool:
+    """Interception gate: vision-capable, provider rejects tool images, chat-completions wire."""
+    supports_vision, rejects_tool_images = _route_flags()
+    if not relay.should_project(supports_vision, rejects_tool_images):
+        return False
+    return _active_api_mode() == _CHAT_WIRE
 
 
 # --- tool_execution middleware ---------------------------------------------
@@ -127,6 +204,11 @@ def _capture_image(src: str, task_id: str | None) -> tuple[bytes, str]:
                     max_base64_bytes=target,
                     max_dimension=vt._EMBED_MAX_DIMENSION,
                     force_jpeg=True,
+                )
+            hard_limit = getattr(vt, "_MAX_BASE64_BYTES", None)
+            if isinstance(hard_limit, int) and hard_limit > 0 and len(data_url) > hard_limit:
+                raise ValueError(
+                    f"prepared image exceeds Hermes' hard data-URL limit ({len(data_url)} > {hard_limit})"
                 )
             return data_url
         finally:
@@ -159,9 +241,7 @@ def on_tool_execution(
         return next_call()
     if not _enabled():
         return next_call()
-
-    supports_vision, rejects_tool_images = _route_flags()
-    if not relay.should_project(supports_vision, rejects_tool_images):
+    if not _can_relay():
         return next_call()
 
     try:
@@ -189,6 +269,16 @@ def on_tool_execution(
 # --- llm_request middleware -------------------------------------------------
 
 
+def _scrubbed(request: dict[str, Any], container: Any, key: str) -> dict[str, Any] | None:
+    """Neutralise markers in ``container``; returns the updated request or ``None``."""
+    scrubbed = relay.neutralize_markers_deep(container)
+    if scrubbed == container:
+        return None
+    updated = dict(request)
+    updated[key] = scrubbed
+    return updated
+
+
 def on_llm_request(
     *,
     request: dict[str, Any] | None = None,
@@ -200,51 +290,44 @@ def on_llm_request(
     if not isinstance(request, dict) or not _enabled():
         return None
     messages = request.get("messages")
-    if not isinstance(messages, list) or not messages:
-        return None
-    if not relay.has_tool_images(messages):
-        return None
-
-    supports_vision, _rejects = _route_flags(provider, model)
-    if not supports_vision:
-        # This route cannot see images: never leak raw marker tokens to the model.
-        neutralized = relay.neutralize_tool_markers(messages)
-        if neutralized == messages:
-            return None
-        updated = dict(request)
-        updated["messages"] = neutralized
-        return {
-            "request": updated,
-            "source": PLUGIN_NAME,
-            "reason": "tool-result image markers neutralised for a non-vision route",
-        }
-
-    try:
-        image_store = _store()
-    except Exception:  # noqa: BLE001 - without a store we can only clean up markers
-        logger.warning(
-            "%s: image store unavailable; neutralising tool-result markers", PLUGIN_NAME,
-            exc_info=True,
-        )
-        neutralized = relay.neutralize_tool_markers(messages)
-        if neutralized == messages:
-            return None
-        updated = dict(request)
-        updated["messages"] = neutralized
-        return {
-            "request": updated,
-            "source": PLUGIN_NAME,
-            "reason": "image store unavailable; tool-result markers neutralised",
-        }
-
-    projected = relay.project_messages(messages, image_store.get)
-    if projected == messages:
+    is_chat_wire = isinstance(messages, list) and any(
+        isinstance(message, dict) and message.get("role") == "tool" for message in messages
+    )
+    container = messages if isinstance(messages, list) else request.get("input")
+    container_key = "messages" if isinstance(messages, list) else "input"
+    if container is None or not relay.has_markers_deep(container):
         return None
 
-    updated = dict(request)
-    updated["messages"] = projected
+    if is_chat_wire:
+        supports_vision, _rejects = _route_flags(provider, model)
+        if supports_vision:
+            image_store: store.ImageStore | None = None
+            try:
+                image_store = _store()
+            except Exception:  # noqa: BLE001 - without a store we can only clean up markers
+                logger.warning(
+                    "%s: image store unavailable; neutralising tool-result markers",
+                    PLUGIN_NAME,
+                    exc_info=True,
+                )
+            if image_store is not None:
+                projected = relay.project_messages(messages, image_store.get)
+                if projected != messages:
+                    updated = dict(request)
+                    updated["messages"] = projected
+                    return {
+                        "request": updated,
+                        "source": PLUGIN_NAME,
+                        "reason": "tool-result images projected to a synthetic user message",
+                    }
+
+    # Non-chat wire shape (Anthropic tool_result blocks, Codex Responses input) or a route that
+    # cannot see images: never leak raw marker tokens to the model.
+    updated = _scrubbed(request, container, container_key)
+    if updated is None:
+        return None
     return {
         "request": updated,
         "source": PLUGIN_NAME,
-        "reason": "tool-result images projected to a synthetic user message",
+        "reason": "tool-result image markers neutralised (wire shape or route not projectable)",
     }

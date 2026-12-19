@@ -2,13 +2,14 @@ name: hermes-tool-image-relay
 version: "0.1.0"
 description: >
   Wire-only projection of tool-result images into one synthetic user message per tool run, for
-  providers that reject images inside tool results (e.g. opencode-go / Console Go).
-  Keeps persisted history clean and the outgoing request prefix deterministic.
-author: NotKeKe
+  providers that reject images inside tool results (e.g. opencode-go). Keeps persisted history
+  clean and the outgoing request prefix deterministic.
+author: KeHermes
+homepage: https://github.com/KeHermes/hermes-tool-image-relay
 license: MIT
 manifest_version: 2
-requires_hermes: ">=0.20.0"
-tags: [vision, images, opencode, middleware]
+requires_hermes: ">=1.0.6"
+tags: [vision, images, middleware]
 config_schema:
   enabled:
     type: bool

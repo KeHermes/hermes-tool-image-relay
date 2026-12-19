@@ -644,3 +644,42 @@ def test_neutralize_tool_markers_no_markers_is_equal_copy():
     result = relay.neutralize_tool_markers(msgs)
     assert result == msgs
     assert result[0] is not msgs[0]
+
+
+# --- deep marker scan / scrub (non-chat wires: anthropic blocks, codex input) -----
+
+
+def test_has_markers_deep_finds_markers_in_any_shape():
+    m = marker("abc")
+    assert relay.has_markers_deep("x " + m) is True
+    assert relay.has_markers_deep({"role": "user", "content": [{"type": "tool_result", "content": "x " + m}]}) is True
+    assert relay.has_markers_deep([{"role": "assistant", "content": [{"type": "text", "text": m}]}]) is True
+    assert relay.has_markers_deep({"input": [{"type": "function_call_output", "output": "x " + m}]}) is True
+    assert relay.has_markers_deep({"total": 3, "ok": True, "none": None}) is False
+    assert relay.has_markers_deep([]) is False
+    assert relay.has_markers_deep("plain [[not-a-marker]]") is False
+
+
+def test_neutralize_markers_deep_scrubs_all_strings_without_mutating():
+    m = marker("abc")
+    obj = {
+        "messages": [
+            {"role": "user", "content": [{"type": "tool_result", "content": "a " + m + " b"}]},
+        ],
+        "n": 2,
+        "flag": True,
+        "nil": None,
+    }
+    snapshot = deepcopy(obj)
+    out = relay.neutralize_markers_deep(obj)
+
+    assert obj == snapshot
+    assert out["messages"][0]["content"][0]["content"] == "a [image unavailable] b"
+    assert out["n"] == 2 and out["flag"] is True and out["nil"] is None
+
+
+def test_neutralize_markers_deep_keeps_plain_strings_exact():
+    obj = {"a": "plain text", "b": ["no markers here", 5]}
+    out = relay.neutralize_markers_deep(obj)
+    assert out == obj
+    assert out is not obj
